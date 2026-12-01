@@ -1970,6 +1970,12 @@ func sortBy(list []row, how string) {
 			return list[i].Visits < list[j].Visits
 		}
 		if byAgent {
+			// Unopened panes (Last == 0 && Visits == 0) must sink below any opened pane
+			unopenedI := list[i].Last == 0 && list[i].Visits == 0
+			unopenedJ := list[j].Last == 0 && list[j].Visits == 0
+			if unopenedI != unopenedJ {
+				return !unopenedI
+			}
 			// In agent-newest, sink panes with no recorded agent activity to bottom
 			if how == "agent-newest" && (list[i].AgentAt == 0 || list[j].AgentAt == 0) {
 				if list[i].AgentAt != list[j].AgentAt {
@@ -2006,6 +2012,14 @@ func rowAllowed(r row, ct customTab, here string) bool {
 	if ct.Where == "here" && (here == "" || r.WorkspaceID != here) {
 		return false
 	}
+	// Recent tab: only include panes the operator has actually visited (Last > 0)
+	if (ct.Sort == "last" || ct.Sort == "newest") && r.Last == 0 {
+		return false
+	}
+	// Most used tab: only include panes the operator has actually visited (Visits > 0)
+	if (ct.Sort == "times" || ct.Sort == "most") && r.Visits == 0 {
+		return false
+	}
 	return true
 }
 
@@ -2025,7 +2039,8 @@ func inInbox(r row, now int64) bool {
 	}
 	sw := statusWord(r.Status)
 	if !r.Done {
-		return r.Last > 0 || r.Note != "" || sw == "blocked" || sw == "done"
+		// Only threads the operator has visited, threads with notes, or blocked threads enter Inbox
+		return r.Last > 0 || r.Note != "" || sw == "blocked" || (sw == "done" && (r.Last > 0 || r.Visits > 0))
 	}
 	// Done is not mute. New agent activity brings the thread back.
 	return activityChanged(sw, r.DoneState)
