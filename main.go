@@ -1846,6 +1846,19 @@ func collectRows(s *snapshot, st *store) []row {
 					subpaneCount = len(info.SubpaneIDs)
 					subpaneIDs = info.SubpaneIDs
 					isActiveInTab = true
+					// Aggregate visits, latest access, and agent activity across all subpanes in this tab
+					// so the collapsed tab root row represents the entire tab rather than a single split.
+					for _, subID := range info.SubpaneIDs {
+						if subPS := st.Panes[subID]; subPS != nil {
+							visits += subPS.Visits
+							if subPS.Last > last {
+								last = subPS.Last
+							}
+							if subPS.AgentAt > agentAt {
+								agentAt = subPS.AgentAt
+							}
+						}
+					}
 					activeP := paneByID[info.MainPaneID]
 					activeName := paneName(activeP, "")
 					if activeName != "" && activeName != label {
