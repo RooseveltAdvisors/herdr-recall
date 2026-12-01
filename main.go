@@ -1052,7 +1052,19 @@ func saveStore(s *store) error {
 		return err
 	}
 	tmp := statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, statePath()); err != nil {
@@ -2940,9 +2952,9 @@ func renderField(fv vimline.View, width int) string {
 	}
 
 	prefix := modeChip(fv.Mode, fv.Pending, fv.Count) + keyAccentFg + keyBold + "  " + fv.Label + " " + keyReset
-	prefixPlainLen := len([]rune(stripANSI(prefix)))
+	prefixPlainLen := stringWidth(prefix)
 	indent := "      "
-	indentLen := len([]rune(indent))
+	indentLen := stringWidth(indent)
 
 	runes := []rune(fv.Text)
 	cur := fv.Cursor
@@ -3063,17 +3075,17 @@ func wrapWordsPlain(text, prefix, indent string, width int) string {
 	var lines []string
 	var curLine strings.Builder
 	curLine.WriteString(prefix)
-	curCol := len([]rune(stripANSI(prefix)))
+	curCol := stringWidth(prefix)
 
 	for _, w := range words {
-		wLen := len([]rune(w))
+		wLen := stringWidth(w)
 		if curCol+1+wLen > width && curLine.Len() > 0 {
 			lines = append(lines, curLine.String())
 			curLine.Reset()
 			curLine.WriteString(indent)
-			curCol = len([]rune(indent))
+			curCol = stringWidth(indent)
 		}
-		if curCol > len([]rune(indent)) && curLine.Len() > 0 && curCol > len([]rune(stripANSI(prefix))) {
+		if curCol > stringWidth(indent) && curLine.Len() > 0 && curCol > stringWidth(prefix) {
 			curLine.WriteString(" ")
 			curCol++
 		}
@@ -3105,7 +3117,7 @@ func runeWidth(r rune) int {
 	if r < 0x20 || (r >= 0x7f && r < 0xa0) {
 		return 0
 	}
-	if r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0x2063 || r == 0xfeff {
+	if r == 0x200b || r == 0x200c || r == 0x2060 || r == 0x2063 || r == 0xfeff {
 		return 0
 	}
 	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Mc, r) {
@@ -3856,12 +3868,12 @@ func formatLabelWithNote(label, note, remind string, labelW int, selected, due b
 	if note != "" {
 		suffixPlain += " · " + note
 	}
-	maxName := max(4, labelW-len([]rune(suffixPlain))-1)
+	maxName := max(4, labelW-stringWidth(suffixPlain)-1)
 	if maxName < 4 {
 		maxName = 4
 	}
 	clippedName := clipTail(label, maxName)
-	rem := labelW - len([]rune(clippedName)) - 3
+	rem := labelW - stringWidth(clippedName) - 3
 	if rem < 4 {
 		return pad(clipTail(label, max(1, labelW-1)), labelW)
 	}
@@ -3877,7 +3889,7 @@ func formatLabelWithNote(label, note, remind string, labelW int, selected, due b
 		}
 		shown := clip(remind, rem)
 		b.WriteString(keySub + " · " + color + shown)
-		rem -= len([]rune(shown)) + 3
+		rem -= stringWidth(shown) + 3
 	}
 	if note != "" && rem >= 4 {
 		b.WriteString(keySub + " · " + clip(note, rem-3))
@@ -3918,6 +3930,29 @@ func formatLabelWithTree(r row, remind string, labelW int, selected, due bool) s
 	pfxLen := stringWidth(treePrefix)
 	badgeLen := stringWidth(subBadge)
 	pillLen := stringWidth(activePillPlain)
+
+	// In narrow layouts, gracefully degrade pills and badges so they never overflow labelW
+	if pfxLen+pillLen+badgeLen > labelW-8 {
+		if activePillPlain != "" && r.ActivePaneIdent != "" {
+			activePillPlain = " [active]"
+			pillLen = stringWidth(activePillPlain)
+		}
+	}
+	if pfxLen+pillLen+badgeLen > labelW-8 {
+		if subBadge != "" {
+			subBadge = fmt.Sprintf(" (%d)", r.SubpaneCount)
+			badgeLen = stringWidth(subBadge)
+		}
+	}
+	if pfxLen+pillLen+badgeLen > labelW-4 {
+		subBadge = ""
+		badgeLen = 0
+	}
+	if pfxLen+pillLen+badgeLen > labelW-4 {
+		activePillPlain = ""
+		pillLen = 0
+	}
+
 	remW := labelW - pfxLen - badgeLen - pillLen
 	if remW < 4 {
 		remW = 4
@@ -3954,7 +3989,11 @@ func formatLabelWithTree(r row, remind string, labelW int, selected, due bool) s
 
 	if selected {
 		core := clippedName + activePillPlain + subBadge + remindPlain + notePreview
-		return pad(treePrefix+core, labelW)
+		res := treePrefix + core
+		if stringWidth(res) > labelW {
+			res = clip(res, labelW)
+		}
+		return pad(res, labelW)
 	}
 
 	// Unselected styling
@@ -3974,7 +4013,7 @@ func formatLabelWithTree(r row, remind string, labelW int, selected, due bool) s
 	b.WriteString(keyText + clippedName + keyReset)
 
 	if activePillPlain != "" {
-		if r.IsSubpane {
+		if r.IsSubpane || r.ActivePaneIdent == "" || activePillPlain == " [active]" {
 			b.WriteString(keySurface + " [" + keyReset + keyStGood + "active" + keyReset + keySurface + "]" + keyReset)
 		} else {
 			b.WriteString(keySurface + " [" + keyReset + keyAccentFg + "active: " + keyReset + keyText + r.ActivePaneIdent + keyReset + keySurface + "]" + keyReset)
@@ -3997,7 +4036,11 @@ func formatLabelWithTree(r row, remind string, labelW int, selected, due bool) s
 		b.WriteString(keySub + notePreview + keyReset)
 	}
 
-	return pad(b.String(), labelW)
+	res := b.String()
+	if stringWidth(res) > labelW {
+		res = clip(res, labelW)
+	}
+	return pad(res, labelW)
 }
 
 func remindBadge(r row, now int64) string {
@@ -4173,8 +4216,8 @@ func renderFrame(rows []row, sel, scrollOffset int, fv vimline.View, status stri
 	if sortPill != "" {
 		pillPlain := " sort: " + sortPill + " "
 		pillStyled := keySurface + "[" + keyReset + keyOverlay + "sort: " + keyAccentFg + keyBold + sortPill + keyReset + keySurface + "]" + keyReset
-		leftLen := len([]rune(stripANSI(leftSearch)))
-		pillLen := len([]rune(pillPlain))
+		leftLen := stringWidth(leftSearch)
+		pillLen := stringWidth(pillPlain)
 		if gap := width - leftLen - pillLen - 1; gap >= 2 {
 			leftSearch += strings.Repeat(" ", gap) + pillStyled
 		} else {
@@ -6633,12 +6676,14 @@ func runPicker() int {
 				searchEd = vimline.New("")
 				status = ""
 				sel = 0
+				rebuild()
 				continue
 			}
 			if stateFilter != "" {
 				stateFilter = ""
 				status = ""
 				sel = 0
+				rebuild()
 				continue
 			}
 			return 0 // esc closes from browse mode
