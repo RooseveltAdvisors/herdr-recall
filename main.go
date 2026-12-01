@@ -1252,21 +1252,15 @@ func observeAgentActivity(s *snapshot, st *store, now int64) bool {
 		}
 		ps, ok := st.Panes[p.PaneID]
 		if !ok {
-			// Only seed store rows for finished or blocked agents so a quiet
-			// neighbor pane is not created by a picker open scan.
-			if sw != "done" && sw != "blocked" {
+			title := paneLabel(s, p.PaneID)
+			if title == "" {
 				continue
 			}
 			ps = st.ensurePane(p.PaneID)
 		}
 		if ps.AgentSeen == "" {
+			// First observation: establish baseline status without falsifying timestamps
 			ps.AgentSeen = sw
-			if sw == "done" || sw == "blocked" {
-				ps.AgentAt = now
-				if sw == "done" {
-					ps.DoneAt = now
-				}
-			}
 			changed = true
 			continue
 		}
@@ -2505,7 +2499,9 @@ func listColHeader(width int, metricKind string) string {
 	starW, dotW, priW := 2, 2, 3
 	actW := 24
 	visW := 14
-	if narrow {
+	if width >= 95 {
+		visW = 20
+	} else if narrow {
 		actW = 14
 		visW = 10
 	}
@@ -2560,8 +2556,12 @@ func agentActivityCell(r row, width int, selected bool, now int64) string {
 	_, scol := statusMark(r.Status)
 
 	d := int64(0)
-	if r.AgentAt > 0 && now >= r.AgentAt {
-		d = now - r.AgentAt
+	stamp := r.AgentAt
+	if sw == "done" && r.DoneAt > 0 {
+		stamp = r.DoneAt
+	}
+	if stamp > 0 && now >= stamp {
+		d = now - stamp
 	}
 
 	plain := ""
@@ -2576,7 +2576,7 @@ func agentActivityCell(r row, width int, selected bool, now int64) string {
 	case "done":
 		if d > 0 {
 			dur := durationPhrase(d)
-			if !narrow && d > 2*3600 && (r.Last == 0 || r.Last < r.AgentAt) {
+			if !narrow && d > 2*3600 && (r.Last == 0 || r.Last < stamp) {
 				plain = fmt.Sprintf("done %s ago (radar)", dur)
 			} else {
 				plain = fmt.Sprintf("done %s ago", dur)
@@ -2612,36 +2612,42 @@ func visitedCell(r row, width int, selected bool, now int64, metricKind string) 
 	narrow := width < 80
 	isVisits := metricKind == "most" || metricKind == "least" || metricKind == "times"
 	visW := 14
-	if narrow {
+	if width >= 95 {
+		visW = 20
+	} else if narrow {
 		visW = 10
 	}
 
 	plain := ""
 	if isVisits {
-		// Most used tab: show visit count strictly!
+		// Most used tab: lead with visit count!
+		times := "once"
 		switch {
 		case r.Visits == 0:
-			plain = "never"
+			times = "never"
 		case r.Visits > 1:
-			if narrow {
-				plain = fmt.Sprintf("%dx", r.Visits)
-			} else {
-				plain = fmt.Sprintf("%d visits", r.Visits)
-			}
+			times = fmt.Sprintf("%d visits", r.Visits)
 		default:
-			if narrow {
-				plain = "1x"
-			} else {
-				plain = "1 visit"
-			}
+			times = "1 visit"
+		}
+		if r.Last > 0 && width >= 95 {
+			d := now - r.Last
+			plain = fmt.Sprintf("%s (%s ago)", times, durationPhrase(d))
+		} else {
+			plain = times
 		}
 	} else {
-		// Recent / default tabs: show visit time (recency) strictly!
+		// Recent / default tabs: show visit time (recency) and visit count on wide screens!
 		if r.Last == 0 {
 			plain = "unopened"
 		} else if now >= r.Last {
 			d := now - r.Last
-			plain = durationPhrase(d) + " ago"
+			phrase := durationPhrase(d) + " ago"
+			if r.Visits > 0 && width >= 95 {
+				plain = fmt.Sprintf("%s (%dx)", phrase, r.Visits)
+			} else {
+				plain = phrase
+			}
 		} else {
 			plain = "just now"
 		}
@@ -4180,7 +4186,9 @@ func renderFrame(rows []row, sel, scrollOffset int, fv vimline.View, status stri
 	starW, dotW, priW := 2, 2, 3
 	actW := 24
 	visW := 14
-	if narrow {
+	if width >= 95 {
+		visW = 20
+	} else if narrow {
 		actW = 14
 		visW = 10
 	}
